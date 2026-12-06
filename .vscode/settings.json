@@ -1,8 +1,9 @@
 {
-  "rust-analyzer.showUnlinkedFileNotification": false,
-  "python.analysis.typeCheckingMode": "standard",
-  "[python]": {
-    "editor.formatOnSave": true,
-    "editor.defaultFormatter": "charliermarsh.ruff"
-  }
+    "rust-analyzer.showUnlinkedFileNotification": false,
+    "python.analysis.typeCheckingMode": "standard",
+    "[python]": {
+        "editor.formatOnSave": true,
+        "editor.defaultFormatter": "charliermarsh.ruff"
+    },
+    "prettier.enable": false
 }

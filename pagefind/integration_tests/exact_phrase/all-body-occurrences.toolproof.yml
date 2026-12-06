@@ -1,0 +1,63 @@
+# CUSTOM CHANGE START: exact body occurrence prototype integration test
+name: Exact Phrase Matching > All indexed body occurrences
+steps:
+  - ref: ./background.toolproof.yml
+  - step: I have a "public/occurrences/index.html" file with the content {html}
+    html: |-
+      <!DOCTYPE html><html lang="en"><head></head><body><p data-pagefind-body>the anima and the anima the anima a a a café cafe CAFÉ running runs running @money @money</p></body></html>
+  - step: I have a "public/metadata/index.html" file with the content {html}
+    html: |-
+      <!DOCTYPE html><html lang="en"><head><title>Quasar Lantern</title></head><body><p data-pagefind-body>Unrelated content</p></body></html>
+  - macro: I run Pagefind with '--include-characters "@"'
+  - step: I serve the directory "public"
+  - step: In my browser, I load "/"
+  - step: In my browser, I evaluate {js}
+    js: |-
+      const pagefind = await import("/pagefind/pagefind.js");
+      const worker = pagefind.createInstance();
+      const main = pagefind.createInstance({ noWorker: true });
+      const eq = (actual, expected, label) => {
+        if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+          throw new Error(`${label}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+        }
+      };
+      await Promise.all([worker.init(), main.init()]);
+      const searchBoth = async (query, expected) => {
+        const [w, m] = await Promise.all([
+          worker.search(query, { verbose: true }),
+          main.search(query, { verbose: true }),
+        ]);
+        eq(w.search_environment, "webworker", "worker execution");
+        eq(m.search_environment, "mainthread", "main-thread execution");
+        eq(w.results.length, 1, `${query} worker result count`);
+        eq(m.results.length, 1, `${query} main result count`);
+        eq(w.results[0].phraseMatches, expected, `${query} worker ranges`);
+        eq(m.results[0].phraseMatches, expected, `${query} main ranges`);
+        eq(w.results[0].words, m.results[0].words, `${query} words`);
+        eq(w.results[0].score, m.results[0].score, `${query} score`);
+        return m.results[0];
+      };
+      const first = await searchBoth('"the anima"', [
+        { start: 0, end: 1 }, { start: 3, end: 4 }, { start: 5, end: 6 },
+      ]);
+      eq(first.words, [0, 1], "original first phrase positions");
+      eq(first.score, 1, "original exact score");
+      await searchBoth('"a a"', [{ start: 7, end: 8 }, { start: 8, end: 9 }]);
+      await searchBoth('"a"', [{ start: 7, end: 7 }, { start: 8, end: 8 }, { start: 9, end: 9 }]);
+      await searchBoth('"cafe"', [{ start: 10, end: 10 }, { start: 11, end: 11 }, { start: 12, end: 12 }]);
+      await searchBoth('"run"', [{ start: 13, end: 13 }, { start: 14, end: 14 }, { start: 15, end: 15 }]);
+      await searchBoth('"the, anima"', [
+        { start: 0, end: 1 }, { start: 3, end: 4 }, { start: 5, end: 6 },
+      ]);
+      await searchBoth('"@money"', [{ start: 16, end: 16 }, { start: 17, end: 17 }]);
+      const meta = await searchBoth('"quasar lantern"', []);
+      eq(meta.words, [], "metadata-only words");
+      eq(meta.matchedMetaFields, ["title"], "metadata-only field");
+      const ordinary = await main.search("anima");
+      eq(ordinary.results[0].phraseMatches, undefined, "unquoted search field");
+      // Main-thread resource entries do not include the worker's resource timeline.
+      eq(performance.getEntriesByType("resource").filter(e => e.name.includes(".pf_fragment")).length, 0, "no main-thread fragment requests");
+      const hydrated = await first.data();
+      eq(hydrated.locations, [0, 1], "hydrated first-match locations");
+      await Promise.all([worker.destroy(), main.destroy()]);
+# CUSTOM CHANGE END

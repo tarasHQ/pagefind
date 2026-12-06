@@ -48,3 +48,6 @@ dist
 *.whl
 *.egg-info
 *.log
+
+# Custom
+.axon/

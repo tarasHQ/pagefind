@@ -187,6 +187,14 @@ declare global {
     score: number;
     /** The locations of all matching words in this page */
     words: number[];
+    /**
+     * CUSTOM CHANGE
+     * Distinct exact-phrase matches in the indexed body, sorted by start.
+     * Positions are inclusive Pagefind word locations, not character offsets.
+     * Present on exact searches; empty when the result matched only metadata.
+     * Available without calling data().
+     */
+    phraseMatches?: { start: number; end: number }[];
     /** Verbose information returned in the Pagefind playground mode */
     params?: PagefindTermParams;
     /** Verbose information returned in the Pagefind playground mode */

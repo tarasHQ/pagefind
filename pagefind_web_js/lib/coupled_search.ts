@@ -794,6 +794,12 @@ export class PagefindInstance {
           await this.loadFragment(result.p, result.g, weighted_locations, term),
       };
 
+      /// CUSTOM CHANGE START
+      if (result.pm) {
+        res.phraseMatches = result.pm.map(({ s, e }) => ({ start: s, end: e }));
+      }
+      /// CUSTOM CHANGE END
+
       if (result.params) {
         res.params = {
           document_length: result.params.dl,

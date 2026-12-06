@@ -1,0 +1,200 @@
+name: Custom binary builds
+
+# CUSTOM CHANGE: build test artifacts for the fork; this workflow never publishes a release.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Custom build version without v, e.g. 1.6.1-custom.1'
+        required: true
+        default: '0.0.0-custom.1'
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  GIT_VERSION: ${{ inputs.version }}
+  WASM_PACK_VERSION: 'v0.14.0'
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            cross: false
+            test: false
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            cross: false
+            test: false
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            cross: false
+            test: true
+          - os: ubuntu-latest
+            target: aarch64-unknown-linux-musl
+            cross: false
+            test: false
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            cross: false
+            test: false
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            cross: false
+            test: false
+          - os: ubuntu-latest
+            target: x86_64-unknown-freebsd
+            cross: true
+            test: false
+    steps:
+      - name: Check out selected source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check custom version
+        run: |
+          if [[ ! "$GIT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-custom\.[0-9]+$ ]]; then
+            echo 'Use a version such as 1.6.1-custom.1 (without a leading v).'
+            exit 1
+          fi
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - name: Install Linux tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools musl-dev
+
+      - name: Install Linux ARM64 cross compiler
+        if: matrix.target == 'aarch64-unknown-linux-musl'
+        run: |
+          sudo apt-get install -y clang gcc-aarch64-linux-gnu
+          curl --fail --location --retry 3 https://github.com/cross-tools/musl-cross/releases/download/20250929/aarch64-unknown-linux-musl.tar.xz -o /tmp/pagefind-musl-cross.tar.xz
+          sudo tar xJf /tmp/pagefind-musl-cross.tar.xz -C /opt/
+          echo 'CC_aarch64_unknown_linux_musl=/opt/aarch64-unknown-linux-musl/bin/aarch64-unknown-linux-musl-gcc' >> "$GITHUB_ENV"
+          echo 'CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=/opt/aarch64-unknown-linux-musl/bin/aarch64-unknown-linux-musl-gcc' >> "$GITHUB_ENV"
+
+      - name: Install Rust toolchains
+        run: |
+          rustup toolchain install nightly --component rust-src --target wasm32-unknown-unknown
+          rustup toolchain install stable --target "${{ matrix.target }}"
+          rustup default stable
+
+      - name: Install wasm-pack
+        uses: jetli/wasm-pack-action@0d096b08b4e5a7de8c28de67e11e945404e9eefa # v0.4.0
+        with:
+          version: ${{ env.WASM_PACK_VERSION }}
+
+      - name: Install cross for FreeBSD
+        if: matrix.cross
+        run: cargo install cross --locked
+
+      - name: Set matching package and asset versions
+        run: node ./.backstage/version.cjs
+
+      - name: Install JavaScript dependencies and build browser assets
+        run: |
+          for directory in pagefind_web_js pagefind_ui/default pagefind_ui/modular pagefind_ui/component pagefind_playground; do
+            (cd "$directory" && npm install)
+          done
+          (cd pagefind_web_js && npm run build-coupled)
+          (cd pagefind_web && ./local_build.sh)
+          (cd pagefind_ui/default && npm run build)
+          (cd pagefind_ui/modular && npm run build)
+          (cd pagefind_ui/component && npm run build)
+          (cd pagefind_playground && npm run build)
+
+      - name: Run search and JavaScript unit tests
+        if: matrix.test
+        run: |
+          cargo test --manifest-path pagefind_web/Cargo.toml --release
+          (cd pagefind_web_js && npm test)
+
+      - name: Build extended binary
+        run: |
+          if [[ '${{ matrix.cross }}' == 'true' ]]; then
+            cross build --manifest-path pagefind/Cargo.toml --release --target '${{ matrix.target }}' --features extended
+          else
+            cargo build --manifest-path pagefind/Cargo.toml --release --target '${{ matrix.target }}' --features extended
+          fi
+          mkdir -p dist/extended dist/standard
+          if [[ "$RUNNER_OS" == 'Windows' ]]; then suffix='.exe'; else suffix=''; fi
+          cp "target/${{ matrix.target }}/release/pagefind${suffix}" "dist/extended/pagefind${suffix}"
+
+      - name: Test extended binary
+        if: matrix.test
+        run: |
+          cargo test --manifest-path pagefind/Cargo.toml --release --target '${{ matrix.target }}' --lib --features extended
+          npx -y toolproof@0.18.0 --skiphooks --path pagefind/integration_tests/exact_phrase --concurrency 1 --timeout 45 --browser-timeout 30 --placeholders pagefind_mode='${{ matrix.target }}/release'
+
+      - name: Build standard binary
+        run: |
+          if [[ '${{ matrix.cross }}' == 'true' ]]; then
+            cross build --manifest-path pagefind/Cargo.toml --release --target '${{ matrix.target }}'
+          else
+            cargo build --manifest-path pagefind/Cargo.toml --release --target '${{ matrix.target }}'
+          fi
+          if [[ "$RUNNER_OS" == 'Windows' ]]; then suffix='.exe'; else suffix=''; fi
+          cp "target/${{ matrix.target }}/release/pagefind${suffix}" "dist/standard/pagefind${suffix}"
+
+      - name: Test standard binary
+        if: matrix.test
+        run: |
+          cargo test --manifest-path pagefind/Cargo.toml --release --target '${{ matrix.target }}' --lib
+          npx -y toolproof@0.18.0 --skiphooks --path pagefind/integration_tests/exact_phrase --concurrency 1 --timeout 45 --browser-timeout 30 --placeholders pagefind_mode='${{ matrix.target }}/release'
+
+      - name: Package binaries, checksums and build details
+        run: |
+          target='${{ matrix.target }}'
+          standard="pagefind-v${GIT_VERSION}-${target}.tar.gz"
+          extended="pagefind_extended-v${GIT_VERSION}-${target}.tar.gz"
+          tar -czf "dist/$standard" -C dist/standard .
+          tar -czf "dist/$extended" -C dist/extended .
+          (
+            cd dist
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum "$standard" "$extended" > SHA256SUMS.txt
+            else
+              shasum -a 256 "$standard" "$extended" > SHA256SUMS.txt
+            fi
+          )
+          {
+            echo "Version: $GIT_VERSION"
+            echo "Source commit: $GITHUB_SHA"
+            echo "Target: $target"
+            echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "Runner: $RUNNER_OS $RUNNER_ARCH"
+            echo "Node: $(node --version)"
+            echo "npm: $(npm --version)"
+            echo "Stable Rust: $(rustc +stable --version)"
+            echo "Nightly Rust: $(rustc +nightly --version)"
+            echo "wasm-pack: $(wasm-pack --version)"
+            if [[ '${{ matrix.cross }}' == 'true' ]]; then cross --version; fi
+          } > dist/BUILD-INFO.txt
+
+      - name: Upload test artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: custom-${{ matrix.target }}
+          path: |
+            dist/*.tar.gz
+            dist/SHA256SUMS.txt
+            dist/BUILD-INFO.txt
+          if-no-files-found: error
+          retention-days: 30

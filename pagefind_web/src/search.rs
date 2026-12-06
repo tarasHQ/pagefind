@@ -18,6 +18,10 @@ pub struct PageSearchResult {
     pub page_length: u32,
     pub page_score: f32,
     pub word_locations: Vec<BalancedWordScore>,
+    // CUSTOM CHANGE START
+    /// Inclusive body word ranges for exact searches, separate from excerpt locations.
+    pub phrase_matches: Option<Vec<(u32, u32)>>,
+    // CUSTOM CHANGE END
     pub verbose_scores: Option<Vec<(String, ScoringMetrics, BM25Params)>>,
     pub matched_meta_fields: Vec<String>,
     pub verbose_meta_scores: Option<Vec<VerboseMetaScore>>,
@@ -203,6 +207,42 @@ fn calculate_individual_word_score(
     }
 }
 
+// CUSTOM CHANGE START
+/// Find distinct ranges using exact_term's consecutive-position rule.
+/// CUSTOM FUNCTION
+fn exact_phrase_matches(word_locations: &[Vec<(u8, u32)>]) -> Vec<(u32, u32)> {
+    let Some((first, rest)) = word_locations.split_first() else {
+        return vec![];
+    };
+    let subsequent_positions: Vec<HashSet<u32>> = rest
+        .iter()
+        .map(|locations| locations.iter().map(|(_, pos)| *pos).collect())
+        .collect();
+    let mut matches = Vec::new();
+    for &(_, start) in first {
+        let mut end = start;
+        let mut found = true;
+        for positions in &subsequent_positions {
+            let Some(next) = end.checked_add(1) else {
+                found = false;
+                break;
+            };
+            end = next;
+            if !positions.contains(&end) {
+                found = false;
+                break;
+            }
+        }
+        if found {
+            matches.push((start, end));
+        }
+    }
+    matches.sort_unstable();
+    matches.dedup();
+    matches
+}
+// CUSTOM CHANGE END
+
 impl SearchIndex {
     pub fn exact_term(
         &self,
@@ -316,6 +356,7 @@ impl SearchIndex {
                             verbose_word_info: None, // TODO: bring playground info to quoted searches
                         }))
                         .collect(),
+                        phrase_matches: Some(exact_phrase_matches(&word_locations)), // CUSTOM CHANGE
                         verbose_scores: None, // TODO: bring playground info to quoted searches
                         matched_meta_fields: vec![],
                         verbose_meta_scores: None, // TODO: bring playground info to quoted searches
@@ -390,6 +431,7 @@ impl SearchIndex {
                                     page_score: meta_boost,
                                     page_length: page.word_count,
                                     word_locations: vec![],
+                                    phrase_matches: Some(vec![]), // CUSTOM CHANGE
                                     verbose_scores: None,
                                     matched_meta_fields: field_name
                                         .map(|n| vec![n.clone()])
@@ -427,6 +469,7 @@ impl SearchIndex {
                                 verbose_word_info: None, // TODO: bring playground info to quoted searches
                             })
                             .collect(),
+                        phrase_matches: Some(exact_phrase_matches(&word_locations)), // CUSTOM CHANGE
                         verbose_scores: None, // TODO: bring playground info to quoted searches
                         matched_meta_fields: vec![],
                         verbose_meta_scores: None, // TODO: bring playground info to quoted searches
@@ -807,6 +850,7 @@ impl SearchIndex {
                 page_score,
                 page_length: page.word_count,
                 word_locations: unique_word_locations,
+                phrase_matches: None, // CUSTOM CHANGE
                 verbose_scores,
                 matched_meta_fields,
                 verbose_meta_scores,
@@ -902,6 +946,105 @@ fn union_maps(mut maps: Vec<BitSet>) -> Option<BitSet> {
 mod tests {
     use super::*;
     use crate::{IndexChunk, Page, PageWord, SearchIndex, WordData, WordVariant};
+
+    // CUSTOM CHANGE START: phrase occurrence prototype tests
+    #[test]
+    fn phrase_ranges_are_sorted_distinct_and_allow_overlap() {
+        let locs = |positions: &[u32]| positions.iter().map(|&p| (25, p)).collect::<Vec<_>>();
+        assert_eq!(exact_phrase_matches(&[locs(&[3, 0, 3]), locs(&[4, 1])]), vec![(0, 1), (3, 4)]);
+        assert_eq!(exact_phrase_matches(&[locs(&[2, 0]), locs(&[3, 1])]), vec![(0, 1), (2, 3)]);
+        assert_eq!(exact_phrase_matches(&[locs(&[2, 0, 1]), locs(&[2, 0, 1])]), vec![(0, 1), (1, 2)]);
+        assert_eq!(exact_phrase_matches(&[locs(&[2, 0, 2, 1])]), vec![(0, 0), (1, 1), (2, 2)]);
+        assert!(exact_phrase_matches(&[locs(&[u32::MAX]), locs(&[0])]).is_empty());
+    }
+
+    #[test]
+    fn exact_results_preserve_first_encountered_words_and_score() {
+        let mut words = BTreeMap::new();
+        for (term, positions) in [("zebra", vec![3, 0, 3]), ("otter", vec![4, 1])] {
+            words.insert(term.to_string(), WordData {
+                pages: vec![PageWord {
+                    page: 0,
+                    locs: positions.into_iter().map(|p| (25, p)).collect(),
+                    meta_locs: vec![],
+                }],
+                additional_variants: vec![],
+            });
+        }
+        let index = SearchIndex {
+            web_version: "test",
+            playground_mode: false,
+            generator_version: None,
+            pages: vec![Page { hash: "index".to_string(), word_count: 5, group_hash: String::new() }],
+            average_page_length: 5.0,
+            chunks: Vec::<IndexChunk>::new(),
+            filter_chunks: BTreeMap::new(),
+            words,
+            filters: BTreeMap::new(),
+            sorts: BTreeMap::new(),
+            meta_fields: vec![],
+            ranking_weights: crate::RankingWeights::default(),
+        };
+        let (_, results) = index.exact_term("zebra otter", "zebra otter", None, false);
+        assert_eq!(results.len(), 1);
+        let result = &results[0];
+        assert_eq!(result.page_score, 1.0);
+        assert_eq!(result.word_locations.iter().map(|w| w.word_location).collect::<Vec<_>>(), vec![3, 4]);
+        assert!(result.word_locations.iter().all(|w| w.weight == 1 && w.balanced_score == 1.0));
+        assert_eq!(result.phrase_matches.as_deref(), Some(&[(0, 1), (3, 4)][..]));
+    }
+    // Diagnostic only: run with `cargo test --manifest-path pagefind_web/Cargo.toml --release
+    // benchmark_exact_phrase_position_loops -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn benchmark_exact_phrase_position_loops() {
+        use std::{hint::black_box, time::Instant};
+
+        fn scan(locs: &[Vec<(u8, u32)>], first_only: bool) -> Vec<(u32, u32)> {
+            let mut matches = Vec::new();
+            'starts: for &(_, start) in &locs[0] {
+                let mut end = start;
+                for positions in &locs[1..] {
+                    end += 1;
+                    if !positions.iter().any(|(_, pos)| *pos == end) {
+                        continue 'starts;
+                    }
+                }
+                matches.push((start, end));
+                if first_only { break; }
+            }
+            matches.sort_unstable();
+            matches.dedup();
+            matches
+        }
+        fn measure(mut f: impl FnMut() -> usize, iterations: usize) -> u128 {
+            let start = Instant::now();
+            for _ in 0..iterations { black_box(f()); }
+            start.elapsed().as_micros()
+        }
+        for size in [64u32, 1024, 4096] {
+            for case in ["common", "rare", "no_match"] {
+                let first: Vec<_> = (0..size).map(|p| (1, 2 * p)).collect();
+                let second: Vec<_> = match case {
+                    "common" => (0..size).map(|p| (1, 2 * p + 1)).collect(),
+                    "rare" => vec![(1, 2 * size - 1)],
+                    _ => (0..size).map(|p| (1, 2 * p)).collect(),
+                };
+                let locs = vec![first, second];
+                let baseline = scan(&locs, true);
+                let naive = scan(&locs, false);
+                let sets = exact_phrase_matches(&locs);
+                assert_eq!(naive, sets);
+                assert_eq!(baseline.first(), naive.first());
+                let iterations = 3;
+                let baseline_us = measure(|| scan(black_box(&locs), true).len(), iterations);
+                let naive_us = measure(|| scan(black_box(&locs), false).len(), iterations);
+                let sets_us = measure(|| exact_phrase_matches(black_box(&locs)).len(), iterations);
+                eprintln!("positions={size} case={case} iterations={iterations} matches={} original_us={baseline_us} naive_us={naive_us} sets_us={sets_us}", sets.len());
+            }
+        }
+    }
+    // CUSTOM CHANGE END
 
     #[test]
     fn exact_phrase_matches_when_page_has_diacritic_and_plain_variants() {

@@ -528,6 +528,15 @@ pub fn search(
                         }
                     }
                 }
+                // CUSTOM CHANGE START
+                if let Some(matches) = result.phrase_matches {
+                    let mut matches_arr = page_obj.array("pm");
+                    for (start, end) in matches {
+                        let mut match_obj = matches_arr.object();
+                        match_obj.number("s", start as f64).number("e", end as f64);
+                    }
+                }
+                // CUSTOM CHANGE END
                 // Include matched metadata fields if any
                 if !result.matched_meta_fields.is_empty() {
                     let mut mf_arr = page_obj.array("mf");

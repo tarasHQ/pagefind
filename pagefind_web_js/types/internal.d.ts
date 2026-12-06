@@ -30,6 +30,10 @@ export type PagefindSearchResponseResult = {
   s: number;
   /** Matching word locations */
   l: PagefindSearchResponseResultWord[];
+  // CUSTOM CHANGE START
+  /** Inclusive exact phrase body ranges */
+  pm?: { s: number; e: number }[];
+  // CUSTOM CHANGE END
   /** verbose playground info */
   params?: PagefindSearchResponseResultParams;
   /** verbose playground info */
