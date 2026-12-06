@@ -5,9 +5,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Custom build version without v, e.g. 1.6.1-custom.1'
+        description: 'Custom build version without v, e.g. 1.6.0-custom'
         required: true
-        default: '0.0.0-custom.1'
+        default: '0.0.0-custom'
         type: string
 
 permissions:
@@ -65,8 +65,8 @@ jobs:
 
       - name: Check custom version
         run: |
-          if [[ ! "$GIT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-custom\.[0-9]+$ ]]; then
-            echo 'Use a version such as 1.6.1-custom.1 (without a leading v).'
+          if [[ ! "$GIT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-custom$ ]]; then
+            echo 'Use a version such as 1.7.0-custom (without a leading v).'
             exit 1
           fi
 

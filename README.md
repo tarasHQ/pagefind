@@ -1,4 +1,5 @@
 # Fork's changes
+[Docs](./docs/content/docs/custom-fork-changes.md)
 
 ## Multiple "exact search" result
 Added support for multiple results on "exact search query".
