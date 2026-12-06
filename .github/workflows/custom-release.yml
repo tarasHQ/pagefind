@@ -1,0 +1,30 @@
+name: Prepare custom draft release
+
+# CUSTOM CHANGE: prepare a draft from a previously built run, without rebuilding or publishing.
+on:
+  workflow_dispatch:
+    inputs:
+      build_run_id:
+        description: 'Numeric run ID from the successful Custom binary builds URL'
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  prepare:
+    name: Prepare draft
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Check out release helper
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate build and create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN_ID: ${{ inputs.build_run_id }}
+        run: python3 .github/scripts/prepare_custom_release.py
