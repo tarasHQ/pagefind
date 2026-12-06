@@ -160,15 +160,22 @@ export class PagefindWrapper {
           sharedWorkerRefCount++;
           this.useWorker = true;
 
-          await Promise.race([
-            sendWorkerMessage(this.instanceId, "init", [this.initOptions]),
-            new Promise((_, reject) =>
-              setTimeout(
-                () => reject(new Error("Worker initialization timeout")),
-                5000,
-              ),
-            ),
-          ]);
+          // CUSTOM CHANGES START: cancel the timeout when initialization settles.
+          let timeout: ReturnType<typeof setTimeout> | undefined;
+          try {
+            await Promise.race([
+              sendWorkerMessage(this.instanceId, "init", [this.initOptions]),
+              new Promise((_, reject) => {
+                timeout = setTimeout(
+                  () => reject(new Error("Worker initialization timeout")),
+                  5000,
+                );
+              }),
+            ]);
+          } finally {
+            clearTimeout(timeout);
+          }
+          // CUSTOM CHANGES END
           this.initialized = true;
         } catch (error) {
           console.warn(
