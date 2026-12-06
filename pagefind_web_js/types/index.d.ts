@@ -214,7 +214,39 @@ declare global {
      * (e.g. one page as a time, or in a scroll listener)
      * */
     data: () => Promise<PagefindSearchFragment>;
+    // CUSTOM CHANGE START: lazy excerpts around individual indexed occurrences.
+    /**
+     * Load a batch of body occurrence excerpts in page order, independently of data().
+     * Ordinary searches use words; exact searches use phraseMatches. A result without
+     * body matches returns an empty array. Uses excerptLength and excerptEllipsis;
+     * a phrase longer than excerptLength is shown in full.
+     */
+    occurrenceExcerpts: (options?: PagefindOccurrenceExcerptOptions) => Promise<PagefindOccurrenceExcerpt[]>;
+    // CUSTOM CHANGE END
   };
+
+  // CUSTOM CHANGE START: options and result shape for occurrence excerpts.
+  type PagefindOccurrenceExcerptOptions = {
+    /** Zero-based occurrence index, not a word position. Default: 0. */
+    offset?: number;
+    /** Maximum excerpts to return. Default: 10. Zero returns an empty array. */
+    limit?: number;
+  };
+
+  type PagefindOccurrenceRange = {
+    /** Inclusive Pagefind indexed word or segment position. */
+    start: number;
+    /** Inclusive Pagefind indexed word or segment position. */
+    end: number;
+  };
+
+  type PagefindOccurrenceExcerpt = PagefindOccurrenceRange & {
+    /** HTML with only the selected occurrence's words wrapped in <mark> elements. */
+    excerpt: string;
+    /** Plain text without highlighting markup. */
+    plain_excerpt: string;
+  };
+  // CUSTOM CHANGE END
 
   export type PagefindTermParams = {
     /** Length of this result */

@@ -38,3 +38,18 @@ steps:
       - url: /zh/school.html
         excerpt: 學生在學<mark>校</mark>裡學習。
         plain: 學生在學校裡學習。
+  # CUSTOM CHANGE START: occurrence excerpts retain index segmentation after data().
+  - step: In my browser, the result of {js} should be exactly {expected}
+    js: |-
+      const pagefind = await import("/pagefind/pagefind.js");
+      const instance = pagefind.createInstance({ noWorker: true });
+      try {
+        const { results: [result] } = await instance.search("校");
+        await result.data();
+        const [occurrence] = await result.occurrenceExcerpts();
+        return occurrence.excerpt;
+      } finally {
+        await instance.destroy();
+      }
+    expected: 學生在學<mark>校</mark>裡學習。
+  # CUSTOM CHANGE END

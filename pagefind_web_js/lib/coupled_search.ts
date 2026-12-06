@@ -4,7 +4,14 @@ declare var pagefind_version: string;
 import type * as internal from "pagefindWebInternal";
 
 import gunzip from "./gz.js";
-import { build_excerpt, calculate_excerpt_region } from "./excerpt";
+// CUSTOM CHANGE START: share the indexed excerpt helpers.
+import {
+  build_excerpt,
+  build_occurrence_excerpt,
+  calculate_excerpt_region,
+  split_excerpt_content,
+} from "./excerpt";
+// CUSTOM CHANGE END
 import { calculate_sub_results } from "./sub_results.js";
 
 const asyncSleep = async (ms = 100) => {
@@ -51,6 +58,9 @@ export class PagefindInstance {
   loaded_filters: Record<string, Promise<void>>;
   loaded_fragments: Record<string, Promise<PagefindSearchFragment>>;
   loaded_fragment_groups: Record<string, Promise<Record<string, PagefindSearchFragment>>>;
+  // CUSTOM CHANGE START: keep indexed text split once for pages that need occurrence excerpts.
+  private occurrenceContent = new WeakMap<PagefindSearchFragment, ReturnType<typeof split_excerpt_content>>();
+  // CUSTOM CHANGE END
 
   private fetchQueue: Array<{ resolve: (response: Response) => void; reject: (error: any) => void; input: RequestInfo | URL }> = [];
   private activeFetches: number = 0;
@@ -450,18 +460,59 @@ export class PagefindInstance {
     }
   }
 
+  // CUSTOM CHANGE START: share the raw fragment without losing its segment boundaries.
+  private getFragment(hash: string, groupHash: string) {
+    return this.cachedLoad(this.loaded_fragments, hash, () =>
+      this._loadFragment(hash, groupHash),
+    );
+  }
+
+  private async loadOccurrenceExcerpts(
+    result: internal.PagefindSearchResponseResult,
+    { offset = 0, limit = 10 }: PagefindOccurrenceExcerptOptions = {},
+  ): Promise<PagefindOccurrenceExcerpt[]> {
+    if (!Number.isSafeInteger(offset) || offset < 0 ||
+        !Number.isSafeInteger(limit) || limit < 0) {
+      throw new RangeError("Pagefind occurrence offset and limit must be non-negative safe integers");
+    }
+
+    // An empty phrase list is authoritative: don't fall back to the legacy words.
+    const count = result.pm?.length ?? result.l.length;
+    if (limit === 0 || offset >= count) return [];
+
+    const fragment = await this.getFragment(result.p, result.g);
+    let content = this.occurrenceContent.get(fragment);
+    if (!content) {
+      content = split_excerpt_content(fragment.content);
+      this.occurrenceContent.set(fragment, content);
+    }
+    const excerpts: PagefindOccurrenceExcerpt[] = [];
+    const end = offset + Math.min(limit, count - offset);
+    for (let i = offset; i < end; i++) {
+      const phrase = result.pm?.[i];
+      const match = phrase
+        ? { start: phrase.s, end: phrase.e }
+        : { start: result.l[i].l, end: result.l[i].l };
+      excerpts.push(build_occurrence_excerpt(
+        content, match, this.excerptLength, this.excerptEllipsis,
+      ));
+    }
+    return excerpts;
+  }
+  // CUSTOM CHANGE END
+
   async loadFragment(
     hash: string,
     groupHash: string = "",
     weighted_locations: PagefindWordLocation[] = [],
     search_term: string,
   ) {
-    let fragment = (await this.cachedLoad(this.loaded_fragments, hash, () =>
-      this._loadFragment(hash, groupHash),
-    )) as PagefindSearchFragment & {
+    // CUSTOM CHANGE START: keep query-specific fields off the shared cached fragment.
+    let fragment = { ...(await this.getFragment(hash, groupHash)) } as PagefindSearchFragment & {
       raw_content: string;
       raw_url: string;
     };
+    // CUSTOM CHANGE END
     fragment.weighted_locations = weighted_locations;
     fragment.locations = weighted_locations.map((l) => l.location);
 
@@ -792,6 +843,10 @@ export class PagefindInstance {
         words: locations,
         data: async () =>
           await this.loadFragment(result.p, result.g, weighted_locations, term),
+        // CUSTOM CHANGE START: lazy occurrence snippets for either query mode.
+        occurrenceExcerpts: (options) =>
+          this.loadOccurrenceExcerpts(result, options),
+        // CUSTOM CHANGE END
       };
 
       /// CUSTOM CHANGE START

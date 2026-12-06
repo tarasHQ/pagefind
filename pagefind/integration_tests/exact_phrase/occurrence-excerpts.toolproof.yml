@@ -1,0 +1,87 @@
+# CUSTOM CHANGE START: exercise occurrence excerpts through the browser API.
+name: Exact Phrase Matching > Lazy ordinary and exact occurrence excerpts
+steps:
+  - ref: ./background.toolproof.yml
+  - step: I have a "public/occurrences/index.html" file with the content {html}
+    html: |-
+      <!DOCTYPE html><html lang="en"><head></head><body><p data-pagefind-body>before anima animus between anima animus after</p></body></html>
+  - step: I have a "public/metadata/index.html" file with the content {html}
+    html: |-
+      <!DOCTYPE html><html lang="en"><head><title>Quasar Lantern</title></head><body><p data-pagefind-body>Unrelated content</p></body></html>
+  - macro: I run Pagefind
+  - step: I serve the directory "public"
+  - step: In my browser, I load "/"
+  - step: In my browser, I evaluate {js}
+    js: |-
+      const pagefind = await import("/pagefind/pagefind.js");
+      const eq = (actual, expected, label) => {
+        if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+          throw new Error(`${label}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+        }
+      };
+      const fragmentRequests = () => performance.getEntriesByType("resource")
+        .filter(e => e.name.includes(".pf_fragment")).length;
+      const compact = excerpts => excerpts.map(e => [e.start, e.end, e.excerpt, e.plain_excerpt]);
+      for (const noWorker of [true, false]) {
+        const instance = pagefind.createInstance({ noWorker, excerptLength: 3, excerptEllipsis: "…" });
+        try {
+          const ordinary = await instance.search("anima animus", { verbose: true });
+          const exact = await instance.debouncedSearch('"anima animus"', { verbose: true }, 10);
+          for (const response of [ordinary, exact]) {
+            eq(response.search_environment, noWorker ? "mainthread" : "webworker", "execution mode");
+            eq(response.results.length, 1, "one page result");
+          }
+          const [word] = ordinary.results;
+          const [phrase] = exact.results;
+          eq(word.words, [1, 2, 4, 5], "ordinary matching word positions");
+          eq(phrase.words, [1, 2], "legacy exact first match");
+          eq(await word.occurrenceExcerpts({ offset: 4 }), [], "offset past last match");
+          eq(await phrase.occurrenceExcerpts({ limit: 0 }), [], "zero-size batch");
+          let invalidBatchRejected = false;
+          try {
+            await word.occurrenceExcerpts({ offset: -1 });
+          } catch (error) {
+            invalidBatchRejected = error.message.includes("non-negative safe integers");
+          }
+          eq(invalidBatchRejected, true, "invalid offsets reject");
+
+          for (const query of ["quasar lantern", '"quasar lantern"']) {
+            const [meta] = (await instance.search(query)).results;
+            eq(meta.matchedMetaFields, ["title"], "metadata-only match");
+            eq(await meta.occurrenceExcerpts(), [], "no body occurrence excerpts");
+          }
+          if (noWorker) eq(fragmentRequests(), 0, "search and empty batches don't fetch the fragment");
+
+          const { occurrenceExcerpts } = word;
+          const words = await occurrenceExcerpts();
+          if (noWorker) eq(fragmentRequests(), 1, "occurrence excerpts can hydrate on their own");
+          const legacy = await phrase.data();
+          eq(legacy.excerpt, "before <mark>anima</mark> <mark>animus</mark> …", "legacy exact excerpt");
+          const legacySnapshot = JSON.stringify(legacy);
+          const [phrases, tail] = await Promise.all([
+            phrase.occurrenceExcerpts(),
+            word.occurrenceExcerpts({ offset: 2, limit: 1 }),
+          ]);
+          eq(compact(words), [
+            [1, 1, "before <mark>anima</mark> animus …", "before anima animus …"],
+            [2, 2, "… anima <mark>animus</mark> between …", "… anima animus between …"],
+            [4, 4, "… between <mark>anima</mark> animus …", "… between anima animus …"],
+            // Pagefind adds a sentence-ending period to this paragraph's indexed text.
+            [5, 5, "… anima <mark>animus</mark> after.", "… anima animus after."],
+          ], "one highlight per ordinary word excerpt");
+          eq(compact(phrases), [
+            [1, 2, "… <mark>anima</mark> <mark>animus</mark> between …", "… anima animus between …"],
+            [4, 5, "… <mark>anima</mark> <mark>animus</mark> after.", "… anima animus after."],
+          ], "one excerpt per exact phrase");
+          eq(tail, words.slice(2, 3), "word pagination");
+          eq(await phrase.occurrenceExcerpts({ offset: 1, limit: 100 }), phrases.slice(1), "phrase pagination");
+          const hydrated = await word.data();
+          eq(hydrated.locations, word.words, "ordinary hydrated locations");
+          eq(JSON.stringify(legacy), legacySnapshot, "another query doesn't mutate a hydrated result");
+          eq(await phrase.data(), legacy, "standard page and section excerpts unchanged by batches");
+          if (noWorker) eq(fragmentRequests(), 1, "both methods share the cached fragment");
+        } finally {
+          await instance.destroy();
+        }
+      }
+# CUSTOM CHANGE END

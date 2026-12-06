@@ -126,6 +126,27 @@ const search = await pagefind.search("static");
 ```
 {{< /diffcode >}}
 
+<!-- CUSTOM CHANGE START: occurrence excerpt API in this fork. -->
+## Loading excerpts for individual occurrences (fork)
+
+Each result still represents one page. Call `occurrenceExcerpts()` on that result to get a separate excerpt for each matching body word (ordinary search) or indexed phrase (a fully quoted search):
+
+```js
+const search = await pagefind.search('"anima animus"');
+const result = search.results[0];
+if (result) {
+    const count = (result.phraseMatches ?? result.words).length;
+    const excerpts = await result.occurrenceExcerpts({ offset: 0, limit: 10 });
+}
+```
+
+Each item has inclusive indexed `start` and `end` positions, an HTML `excerpt` that wraps only the selected occurrence's words in `<mark>` tags, and a `plain_excerpt` for rendering as text. The excerpts are in page order. Nearby excerpts may repeat some context. A result with no matching body positions returns an empty array, even if it matched in metadata.
+
+`offset` counts occurrences, not words. It defaults to `0`; `limit` defaults to `10`. Both must be non-negative safe integers. Increment the offset to load subsequent batches. Excerpts use the configured `excerptLength` and `excerptEllipsis`; a phrase longer than `excerptLength` still appears in full.
+
+This method doesn't require calling `data()` first and shares its cached fragment. The regular page excerpt and section sub-results returned by `data()` are unchanged.
+<!-- CUSTOM CHANGE END -->
+
 ## Debounced search
 
 The helper function `pagefind.debouncedSearch` is available and can be used in place of `pagefind.search`:

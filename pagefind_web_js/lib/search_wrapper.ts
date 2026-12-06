@@ -91,6 +91,15 @@ function sendWorkerMessage(
   });
 }
 
+// CUSTOM CHANGE START: worker results carry an ID instead of lazy functions.
+type WorkerSearchResult = Omit<PagefindSearchResult, "data" | "occurrenceExcerpts"> & {
+  data: string;
+};
+type SearchResponse = Omit<PagefindIndexesSearchResults, "results"> & {
+  results: (PagefindSearchResult | WorkerSearchResult)[];
+};
+// CUSTOM CHANGE END
+
 export class PagefindWrapper {
   private instanceId: string;
   private fallback: Pagefind | null = null;
@@ -241,31 +250,33 @@ export class PagefindWrapper {
     return this.sendMessage("mergeIndex", [indexPath, options]);
   }
 
+  // CUSTOM CHANGE START: restore both lazy methods for both kinds of search.
+  private restoreResultCallbacks(response: SearchResponse): PagefindIndexesSearchResults {
+    return {
+      ...response,
+      results: response.results.map((result): PagefindSearchResult => {
+        if ("occurrenceExcerpts" in result) return result; // main-thread search
+
+        // Keep the worker callback alive if the caller keeps either method on its own.
+        const handle = { id: result.data };
+        this.cleanup?.register(handle, handle.id);
+        return {
+          ...result,
+          data: () => this.sendMessage("getData", [handle.id]),
+          occurrenceExcerpts: (options) =>
+            this.sendMessage("getOccurrenceExcerpts", [handle.id, options]),
+        };
+      }),
+    };
+  }
+  // CUSTOM CHANGE END
+
   async search(
     term: string,
     options: PagefindSearchOptions = {},
   ): Promise<PagefindIndexesSearchResults> {
     const results = await this.sendMessage("search", [term, options]);
-
-    // Convert result data IDs into worker-calling functions
-    if (results && results.results) {
-      for (const result of results.results) {
-        if (typeof result.data === "string") {
-          const dataId = result.data;
-
-          // Register this result object for cleanup when GC'd
-          if (this.cleanup) {
-            this.cleanup.register(result, dataId);
-          }
-
-          result.data = async () => {
-            return this.sendMessage("getData", [dataId]);
-          };
-        }
-      }
-    }
-
-    return results;
+    return this.restoreResultCallbacks(results); // CUSTOM CHANGE
   }
 
   async debouncedSearch(
@@ -279,25 +290,7 @@ export class PagefindWrapper {
       debounceTimeoutMs,
     ]);
 
-    // Convert result data IDs into worker-calling functions
-    if (results && results.results) {
-      for (const result of results.results) {
-        if (typeof result.data === "string") {
-          const dataId = result.data;
-
-          // Register this result object for cleanup when GC'd
-          if (this.cleanup) {
-            this.cleanup.register(result, dataId);
-          }
-
-          result.data = async () => {
-            return this.sendMessage("getData", [dataId]);
-          };
-        }
-      }
-    }
-
-    return results;
+    return results ? this.restoreResultCallbacks(results) : null; // CUSTOM CHANGE
   }
 
   async preload(term: string, options: PagefindSearchOptions = {}) {

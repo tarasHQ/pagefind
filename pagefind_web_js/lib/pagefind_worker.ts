@@ -13,7 +13,10 @@ interface WorkerResponse {
   error?: string;
 }
 
-let dataCallbacks: Map<string, any> = new Map();
+// CUSTOM CHANGE START: one callback ID serves both lazy methods on a result.
+type ResultCallbacks = Pick<PagefindSearchResult, "data" | "occurrenceExcerpts">;
+let dataCallbacks: Map<string, ResultCallbacks> = new Map();
+// CUSTOM CHANGE END
 let instanceDataIds: Map<string, Set<string>> = new Map();
 let instances: Map<string, Pagefind> = new Map();
 
@@ -31,14 +34,34 @@ const getInstance = (instanceId: string): Pagefind => {
 const registerDataCallback = (
   instanceId: string,
   dataId: string,
-  dataFn: any,
+  // CUSTOM CHANGE START: store both callbacks together for existing cleanup.
+  callbacks: ResultCallbacks,
 ): void => {
-  dataCallbacks.set(dataId, { getData: dataFn });
+  dataCallbacks.set(dataId, callbacks);
+  // CUSTOM CHANGE END
   if (!instanceDataIds.has(instanceId)) {
     instanceDataIds.set(instanceId, new Set());
   }
   instanceDataIds.get(instanceId)!.add(dataId);
 };
+
+// CUSTOM CHANGE START: strip functions before posting search results to the main thread.
+const serializeSearchResults = (
+  results: PagefindIndexesSearchResults | null,
+  instanceId: string,
+  messageId: string,
+) => {
+  if (!results) return null;
+  return {
+    ...results,
+    results: results.results.map(({ data, occurrenceExcerpts, ...result }, i) => {
+      const dataId = `data_${messageId}_${i}`;
+      registerDataCallback(instanceId, dataId, { data, occurrenceExcerpts });
+      return { ...result, data: dataId };
+    }),
+  };
+};
+// CUSTOM CHANGE END
 
 const handleMessage = async (
   message: WorkerMessage,
@@ -79,24 +102,11 @@ const handleMessage = async (
         const [term, options] = args;
         const results = await pagefindInstance.search(term, options);
 
-        // Convert the data() functions to IDs that can be called later
-        if (results && results.results) {
-          for (let i = 0; i < results.results.length; i++) {
-            const result = results.results[i];
-            const dataFn = result.data;
-            const dataId = `data_${id}_${i}`;
-
-            registerDataCallback(instanceId, dataId, dataFn);
-
-            result.data = dataId as any;
-          }
-        }
-
         if (results && options && options.verbose) {
           results.search_environment = "webworker";
         }
 
-        return { id, result: results };
+        return { id, result: serializeSearchResults(results, instanceId, id) }; // CUSTOM CHANGE
       }
 
       case "debouncedSearch": {
@@ -108,24 +118,11 @@ const handleMessage = async (
           debounceTimeoutMs,
         );
 
-        // Convert the data() functions to IDs that can be called later
-        if (results && results.results) {
-          for (let i = 0; i < results.results.length; i++) {
-            const result = results.results[i];
-            const dataFn = result.data;
-            const dataId = `data_${id}_${i}`;
-
-            registerDataCallback(instanceId, dataId, dataFn);
-
-            result.data = dataId as any;
-          }
-        }
-
         if (results && options && options.verbose) {
           results.search_environment = "webworker";
         }
 
-        return { id, result: results };
+        return { id, result: serializeSearchResults(results, instanceId, id) }; // CUSTOM CHANGE
       }
 
       case "preload": {
@@ -144,13 +141,24 @@ const handleMessage = async (
       case "getData": {
         const [dataId] = args;
         const callback = dataCallbacks.get(dataId);
-        if (!callback?.getData) {
+        if (!callback) { // CUSTOM CHANGE
           // Instance may have been destroyed while data() was in-flight
           return { id, result: null };
         }
-        const data = await callback.getData();
+        const data = await callback.data(); // CUSTOM CHANGE
         return { id, result: data };
       }
+
+      // CUSTOM CHANGE START: fetch a single batch without returning the page fragment.
+      case "getOccurrenceExcerpts": {
+        const [dataId, options] = args;
+        const callback = dataCallbacks.get(dataId);
+        if (!callback) {
+          throw new Error("Pagefind result is no longer available");
+        }
+        return { id, result: await callback.occurrenceExcerpts(options) };
+      }
+      // CUSTOM CHANGE END
 
       case "releaseData": {
         const [dataId] = args;

@@ -104,6 +104,8 @@ const stub_results = (term): PagefindSearchResult[] => {
       id: Math.random().toString(),
       score: Math.random(),
       words: [1, 2, 3], // TODO: Make these valid positions
+      // CUSTOM CHANGE: the demo stub doesn't model real indexed body occurrences.
+      occurrenceExcerpts: async () => [],
       data: async (): Promise<PagefindSearchFragment> => {
         await asyncSleep(Math.floor(Math.random() * 2000));
         return {
